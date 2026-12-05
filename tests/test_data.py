@@ -1,6 +1,10 @@
+import json
+
 import numpy as np
+import pandas as pd
 from PIL import Image
 
+from src.task2.data import load_aligned_weather
 from src.task3.data import (
     EOS,
     PAD,
@@ -11,6 +15,25 @@ from src.task3.data import (
     encode_label,
     prepare_image,
 )
+
+
+def test_weather_loads_selected_split_with_common_target_times(tmp_path):
+    (tmp_path / "scaler_params.json").write_text(json.dumps({
+        "feature_names": ["T (degC)"],
+        "mean": [0],
+        "std": [1],
+    }))
+    rows = np.arange(160, dtype=np.float32)
+    pd.DataFrame({"T (degC)": rows}).to_parquet(tmp_path / "test.parquet")
+
+    expected_targets = np.array([rows[start:start + 5] for start in range(144, 156)])
+    for length in (1, 72, 144):
+        datasets, _ = load_aligned_weather(tmp_path, length, 5, splits=("test",))
+        assert set(datasets) == {"test"}
+        inputs, targets = datasets["test"]
+        assert inputs.shape == (12, length, 1)
+        np.testing.assert_array_equal(inputs[:, -1, 0], rows[143:155])
+        np.testing.assert_array_equal(targets[:, :, 0], expected_targets)
 
 
 def test_label_encoding_round_trip():
@@ -30,8 +53,8 @@ def test_image_preserves_aspect_ratio_and_pads():
 
 def test_augmentation_is_repeatable_for_the_same_seed():
     image = Image.new("RGB", (20, 40), color=(100, 100, 100))
-    first = prepare_image(image, (0, 0, 20, 40), augment=True, rng=np.random.default_rng(42))
-    second = prepare_image(image, (0, 0, 20, 40), augment=True, rng=np.random.default_rng(42))
+    first = prepare_image(image, (0, 0, 20, 40), rng=np.random.default_rng(42))
+    second = prepare_image(image, (0, 0, 20, 40), rng=np.random.default_rng(42))
     np.testing.assert_equal(first, second)
 
 

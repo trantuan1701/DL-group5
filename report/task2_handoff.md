@@ -1,5 +1,8 @@
 # Bàn giao Task 2
 
+Các lệnh tái lập thí nghiệm bên dưới dùng checkout tại commit `30c7715`.
+Ở bản hiện tại, xem [lệnh chạy từng mô hình](../README.md#task-2---dự-báo-nhiệt-độ).
+
 Dùng bảng trong báo cáo chính khi tổng hợp kết quả. CSV chứa cả bốn metric theo từng bước và gộp trên cùng 10.392 cửa sổ test. [Báo cáo Task 2](task2_attention.md#kết-quả-test) · [CSV kết quả](task2_test_metrics.csv)
 
 ## Giải nén gói bàn giao

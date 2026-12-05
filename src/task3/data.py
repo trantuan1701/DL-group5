@@ -7,51 +7,48 @@ from PIL import Image, ImageEnhance
 from tensorflow.keras.utils import PyDataset
 
 
-TOKENS = tuple("0123456789") + ("<PAD>", "<EOS>", "<SOS>")
-TOKEN_TO_ID = {token: index for index, token in enumerate(TOKENS)}
-ID_TO_TOKEN = {index: token for token, index in TOKEN_TO_ID.items()}
-
-PAD = TOKEN_TO_ID["<PAD>"]
-EOS = TOKEN_TO_ID["<EOS>"]
-SOS = TOKEN_TO_ID["<SOS>"]
-VOCAB_SIZE = len(TOKENS)
+PAD = 10
+EOS = 11
+SOS = 12
+VOCAB_SIZE = 13
 
 
 def encode_label(label):
     """Convert a digit string to token IDs, including EOS."""
-    return [TOKEN_TO_ID[digit] for digit in label] + [EOS]
+    return [int(digit) for digit in label] + [EOS]
 
 
 def decode_tokens(tokens):
     """Convert token IDs back to a digit string, stopping at EOS."""
     text = ""
-    for token_id in tokens:
-        token = ID_TO_TOKEN[int(token_id)]
-        if token == "<EOS>":
+    for token in tokens:
+        if token == EOS:
             break
-        if token not in {"<PAD>", "<SOS>"}:
-            text += token
+        if token < PAD:
+            text += str(token)
     return text
 
 
-def read_annotations(folder, annotation_file=None):
+def read_box_field(file, field):
+    values = field[()].ravel()
+    if h5py.check_dtype(ref=field.dtype) is not None:
+        return [file[ref][0, 0] for ref in values]
+    return values.tolist()
+
+
+def read_annotations(folder):
     """Read SVHN labels and bounding boxes from one train/test folder."""
-    folder = Path(folder)
     records = []
-    annotation_file = Path(annotation_file or folder / "digitStruct.mat")
-    with h5py.File(annotation_file, "r") as file:
+    with h5py.File(folder / "digitStruct.mat", "r") as file:
         names = file["digitStruct/name"]
         boxes = file["digitStruct/bbox"]
         for index in range(len(names)):
             name = "".join(chr(int(char)) for char in file[names[index, 0]][()].ravel())
             box = file[boxes[index, 0]]
-            fields = {}
-            for key in ("label", "left", "top", "width", "height"):
-                values = box[key]
-                if h5py.check_dtype(ref=values.dtype) is not None:
-                    fields[key] = [float(file[ref][0, 0]) for ref in values[()].ravel()]
-                else:
-                    fields[key] = values[()].ravel().tolist()
+            fields = {
+                key: read_box_field(file, box[key])
+                for key in ("label", "left", "top", "width", "height")
+            }
 
             order = np.argsort(fields["left"], kind="stable")
             label = "".join(str(int(fields["label"][i]) % 10) for i in order)
@@ -65,29 +62,7 @@ def read_annotations(folder, annotation_file=None):
     return records
 
 
-def _resolve_split(data_dir, split):
-    """Find image and annotation paths for standard and locally extracted SVHN."""
-    data_dir = Path(data_dir)
-    image_dirs = (data_dir / split, data_dir / split / split)
-    annotation_files = (
-        data_dir / split / "digitStruct.mat",
-        data_dir / split / split / "digitStruct.mat",
-        data_dir / f"{split}_digitStruct.mat",
-    )
-    for image_dir in image_dirs:
-        if not image_dir.is_dir():
-            continue
-        for annotation_file in annotation_files:
-            if annotation_file.is_file() and any(image_dir.glob("*.png")):
-                return image_dir, annotation_file
-    expected = ", ".join(str(path) for path in annotation_files)
-    raise FileNotFoundError(
-        f"Could not find SVHN {split} images and digitStruct.mat under {data_dir}. "
-        f"Checked annotations: {expected}"
-    )
-
-
-def prepare_image(image, bbox, augment=False, rng=None):
+def prepare_image(image, bbox, rng=None):
     """Crop one house number, resize it, and pad it to RGB 64x128."""
     left, top, right, bottom = bbox
     margin_x = (right - left) * 0.05
@@ -100,11 +75,10 @@ def prepare_image(image, bbox, augment=False, rng=None):
     ))
     scale = min(128 / image.width, 64 / image.height)
     image = image.resize(
-        (max(1, round(image.width * scale)), max(1, round(image.height * scale))),
+        (round(image.width * scale), round(image.height * scale)),
         Image.Resampling.BILINEAR,
     )
-    if augment:
-        rng = rng or np.random.default_rng()
+    if rng is not None:
         image = ImageEnhance.Brightness(image).enhance(rng.uniform(0.9, 1.1))
         image = ImageEnhance.Contrast(image).enhance(rng.uniform(0.9, 1.1))
 
@@ -113,16 +87,23 @@ def prepare_image(image, bbox, augment=False, rng=None):
     return np.asarray(canvas, dtype=np.float32) / 255.0
 
 
+def load_images(records, rng=None):
+    images = []
+    for record in records:
+        with Image.open(record["path"]) as image:
+            images.append(prepare_image(image, record["bbox"], rng))
+    return np.stack(images)
+
+
 def make_targets(records, max_digits):
     """Make target tokens and teacher-forcing inputs for one batch."""
-    targets = []
-    for record in records:
+    targets = np.full((len(records), max_digits + 1), PAD, dtype=np.int32)
+    for index, record in enumerate(records):
         tokens = encode_label(record["label"])
-        targets.append(tokens + [PAD] * (max_digits + 1 - len(tokens)))
-    targets = np.asarray(targets, dtype=np.int32)
-    decoder_input = np.concatenate(
-        [np.full((len(targets), 1), SOS, dtype=np.int32), targets[:, :-1]], axis=1
-    )
+        targets[index, :len(tokens)] = tokens
+    decoder_input = np.empty_like(targets)
+    decoder_input[:, 0] = SOS
+    decoder_input[:, 1:] = targets[:, :-1]
     weights = (targets != PAD).astype(np.float32)
     return decoder_input, targets, weights
 
@@ -144,24 +125,17 @@ class SVHNDataset(PyDataset):
     def __getitem__(self, index):
         start = index * self.batch_size
         batch_records = self.records[start : start + self.batch_size]
-        rng = np.random.default_rng(self.seed + index)
-        images = []
-        for record in batch_records:
-            with Image.open(record["path"]) as image:
-                images.append(
-                    prepare_image(image.convert("RGB"), record["bbox"], self.augment, rng)
-                )
+        rng = np.random.default_rng(self.seed + index) if self.augment else None
+        images = load_images(batch_records, rng)
         decoder_input, targets, weights = make_targets(batch_records, self.max_digits)
-        return (np.asarray(images, dtype=np.float32), decoder_input), targets, weights
+        return (images, decoder_input), targets, weights
 
 
 def load_svhn(data_dir, split_seed=42):
     """Read annotations and split SVHN train data into train and validation."""
     data_dir = Path(data_dir)
-    train_dir, train_annotations = _resolve_split(data_dir, "train")
-    test_dir, test_annotations = _resolve_split(data_dir, "test")
-    all_train = read_annotations(train_dir, train_annotations)
-    test = read_annotations(test_dir, test_annotations)
+    all_train = read_annotations(data_dir / "train")
+    test = read_annotations(data_dir / "test")
     indices = np.random.default_rng(split_seed).permutation(len(all_train))
     train_count = int(0.9 * len(indices))
     records = {

@@ -1,132 +1,44 @@
-import argparse
 import json
-from pathlib import Path
 
-import matplotlib
-
-matplotlib.use("Agg")
-import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 
-from src.common.metrics import edit_distance, sequence_metrics
-from src.task3.baselines import recognition_metrics
-
-SPLITS = ("train", "validation", "test")
-SCALARS = (
-    "exact_sequence_accuracy",
-    "cer",
-    "digit_accuracy",
-    "length_accuracy",
-    "mae",
-    "rmse",
-    "r2",
-    "nse",
-    "numeric_count",
-    "invalid_predictions",
-)
+from src.common.metrics import sequence_metrics
+from src.task3.data import EOS, PAD, SOS, decode_tokens, load_images
 
 
-def score_predictions(references, predictions):
-    numeric = sequence_metrics(references, predictions)
-    return {
-        **recognition_metrics(references, predictions),
-        "numeric": numeric["numeric"],
-        "numeric_count": numeric["numeric_count"],
-        "invalid_predictions": numeric["invalid_predictions"],
-    }
+def predict_tokens(model, images, max_len):
+    decoder_input = np.full((len(images), max_len), PAD, dtype=np.int32)
+    decoder_input[:, 0] = SOS
+    tokens = np.full_like(decoder_input, EOS)
+    finished = np.zeros(len(images), dtype=bool)
+    for step in range(max_len):
+        logits = model([images, decoder_input], training=False).numpy()[:, step, :]
+        logits[:, [PAD, SOS]] = -np.inf
+        next_tokens = logits.argmax(axis=1)
+        next_tokens[finished] = EOS
+        tokens[:, step] = next_tokens
+        finished |= next_tokens == EOS
+        if finished.all():
+            break
+        if step + 1 < max_len:
+            decoder_input[:, step + 1] = next_tokens
+    return tokens
 
 
-def error_analysis(references, predictions):
-    """Return row-level errors for inspection and later aggregation."""
-    if not references or len(references) != len(predictions):
-        raise ValueError("Error analysis requires equally sized, nonempty lists")
-    return pd.DataFrame(
-        {
-            "reference": references,
-            "prediction": predictions,
-            "exact": [a == b for a, b in zip(references, predictions)],
-            "edit_distance": [
-                edit_distance(a, b) for a, b in zip(references, predictions)
-            ],
-            "reference_length": [len(value) for value in references],
-            "prediction_length": [len(value) for value in predictions],
-            "invalid_prediction": [not value.isdigit() for value in predictions],
-        }
-    )
+def evaluate_svhn(model, records, max_len, batch_size, output_dir):
+    scores = {}
+    for split, split_records in records.items():
+        references = [record["label"] for record in split_records]
+        predictions = []
+        for start in range(0, len(split_records), batch_size):
+            images = load_images(split_records[start:start + batch_size])
+            tokens = predict_tokens(model, images, max_len)
+            predictions.extend(decode_tokens(row) for row in tokens)
+        scores[split] = sequence_metrics(references, predictions)
+        pd.DataFrame({"reference": references, "prediction": predictions}).to_csv(
+            output_dir / f"predictions_{split}.csv", index=False
+        )
 
-
-def flatten_scores(scores):
-    numeric = scores["numeric"] or {}
-    return {
-        **{key: scores[key] for key in SCALARS[:4] + SCALARS[-2:]},
-        **{key: numeric.get(key) for key in ("mae", "rmse", "r2", "nse")},
-    }
-
-
-def plot_confusion(matrix, path):
-    matrix = np.asarray(matrix)
-    fig, ax = plt.subplots(figsize=(6, 5))
-    ax.imshow(matrix, cmap="Blues")
-    for (i, j), count in np.ndenumerate(matrix):
-        ax.text(j, i, int(count), ha="center", va="center", fontsize=7)
-    ax.set(xlabel="Predicted", ylabel="True", xticks=range(10), yticks=range(10))
-    fig.tight_layout()
-    fig.savefig(path)
-    plt.close(fig)
-
-
-def summarize(run_dir):
-    run_dir = Path(run_dir)
-    rows = []
-    for path in sorted(run_dir.glob("*/metrics.json")):
-        info = json.loads((path.parent / "config.json").read_text())
-        for split, scores in json.loads(path.read_text()).items():
-            rows.append(
-                {
-                    "model": info["model"],
-                    "variant": info["variant"],
-                    "seed": info["seed"],
-                    "split": split,
-                    "parameters": info["parameters"],
-                    "epochs": info["epochs_run"],
-                    "best_epoch": info["best_epoch"],
-                    "seconds": info["seconds"],
-                    **flatten_scores(scores),
-                }
-            )
-    results = pd.DataFrame(rows)
-    results[list(SCALARS)] = results[list(SCALARS)].astype(float)
-    results.to_csv(run_dir / "results.csv", index=False)
-    summary = results.groupby(["model", "variant", "split"])[list(SCALARS)].agg(["mean", "std"])
-    summary.to_csv(run_dir / "summary.csv")
-    return results
-
-
-def score_baselines(directory):
-    directory = Path(directory)
-    rows = []
-    for folder in sorted(path for path in directory.iterdir() if path.is_dir()):
-        for split in SPLITS:
-            file = folder / f"predictions_{split}.csv"
-            if file.exists():
-                table = pd.read_csv(file, dtype=str, keep_default_na=False)
-                scores = score_predictions(
-                    table["reference"].tolist(), table["prediction"].tolist()
-                )
-                rows.append({"model": folder.name, "split": split, **flatten_scores(scores)})
-    table = pd.DataFrame(rows)
-    table.to_csv(directory / "baselines_with_numeric.csv", index=False)
-    return table
-
-
-def main():
-    parser = argparse.ArgumentParser(
-        description="Add R2, NSE, MAE and RMSE to baseline predictions."
-    )
-    parser.add_argument("baselines_dir", type=Path)
-    score_baselines(parser.parse_args().baselines_dir)
-
-
-if __name__ == "__main__":
-    main()
+    (output_dir / "metrics.json").write_text(json.dumps(scores, indent=2) + "\n")
+    print(f"Test exact sequence accuracy: {scores['test']['exact_sequence_accuracy']:.4f}")
