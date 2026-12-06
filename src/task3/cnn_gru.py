@@ -115,34 +115,11 @@ for split, split_records in records.items():
         for reference, prediction in pairs
         for position in range(len(reference))
     )
-    confusion = np.zeros((10, 10), dtype=int)
-    for reference, prediction in pairs:
-        for true_digit, predicted_digit in zip(reference, prediction):
-            confusion[int(true_digit), int(predicted_digit)] += 1
-    numeric_pairs = [(int(reference), int(prediction)) for reference, prediction in pairs if prediction]
-    if numeric_pairs:
-        numeric_true = np.asarray([pair[0] for pair in numeric_pairs], dtype="float64")
-        numeric_pred = np.asarray([pair[1] for pair in numeric_pairs], dtype="float64")
-        numeric_error = numeric_pred - numeric_true
-        numeric_variance = np.sum((numeric_true - numeric_true.mean()) ** 2)
-        numeric_score = float(1 - np.sum(numeric_error ** 2) / numeric_variance) if numeric_variance > 0 else None
-        numeric = {
-            "r2": numeric_score,
-            "nse": numeric_score,
-            "mae": float(np.mean(np.abs(numeric_error))),
-            "rmse": float(np.sqrt(np.mean(numeric_error ** 2))),
-        }
-    else:
-        numeric = None
     scores[split] = {
         "exact_sequence_accuracy": float(np.mean(exact)),
         "cer": sum(edit_distance(reference, prediction) for reference, prediction in pairs) / total_digits,
         "digit_accuracy": hits / total_digits,
         "length_accuracy": float(np.mean([len(reference) == len(prediction) for reference, prediction in pairs])),
-        "confusion_matrix": confusion.tolist(),
-        "numeric": numeric,
-        "numeric_count": len(numeric_pairs),
-        "invalid_predictions": len(pairs) - len(numeric_pairs),
     }
     pd.DataFrame({"reference": references, "prediction": predictions}).to_csv(
         output_dir / f"predictions_{split}.csv", index=False
