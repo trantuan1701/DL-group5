@@ -1,6 +1,5 @@
 import json
 from pathlib import Path
-from tempfile import mkdtemp
 
 import numpy as np
 import pandas as pd
@@ -12,6 +11,7 @@ DATA_DIR = ROOT / "data/task2"
 RESULTS_DIR = ROOT / "results/task2/persistence"
 INPUT_LENGTH = 1
 HORIZON = 5
+SEED = 42
 
 # load and prepare the dataset
 datasets, stats = load_aligned_weather(DATA_DIR, INPUT_LENGTH, HORIZON, splits=("test",))
@@ -22,7 +22,8 @@ latest = x_test[:, -1:, stats["target_column"]]
 predicted = np.repeat(latest[:, :, None], HORIZON, axis=1)
 
 RESULTS_DIR.mkdir(parents=True, exist_ok=True)
-output_dir = Path(mkdtemp(prefix="run_", dir=RESULTS_DIR))
+output_dir = RESULTS_DIR / f"seed{SEED}"
+output_dir.mkdir(parents=True, exist_ok=True)
 
 # calculate metrics
 actual = y_test * stats["std"] + stats["mean"]

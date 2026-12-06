@@ -1,6 +1,5 @@
 import json
 from pathlib import Path
-from tempfile import mkdtemp
 
 import numpy as np
 import pandas as pd
@@ -16,6 +15,7 @@ INPUT_LENGTH = 144
 HORIZON = 5
 ALPHA = 1e-4
 BATCH_SIZE = 256
+SEED = 42
 
 # load and prepare the dataset
 datasets, stats = load_aligned_weather(DATA_DIR, INPUT_LENGTH, HORIZON, splits=("train", "test"))
@@ -45,7 +45,8 @@ model.summary()
 # make a prediction
 predicted = model.predict(x_test, batch_size=BATCH_SIZE, verbose=0)
 RESULTS_DIR.mkdir(parents=True, exist_ok=True)
-output_dir = Path(mkdtemp(prefix="run_", dir=RESULTS_DIR))
+output_dir = RESULTS_DIR / f"seed{SEED}"
+output_dir.mkdir(parents=True, exist_ok=True)
 model.save(output_dir / "model.keras")
 
 # calculate metrics

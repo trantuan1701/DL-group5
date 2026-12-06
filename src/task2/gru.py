@@ -57,7 +57,8 @@ model.fit(
 
 # make a prediction
 RESULTS_DIR.mkdir(parents=True, exist_ok=True)
-output_dir = Path(mkdtemp(prefix=f"seed{SEED}_", dir=RESULTS_DIR))
+output_dir = RESULTS_DIR / f"seed{SEED}"
+output_dir.mkdir(parents=True, exist_ok=True)
 predicted = model.predict(x_test, batch_size=BATCH_SIZE, verbose=0)
 model.save(output_dir / "model.keras")
 
